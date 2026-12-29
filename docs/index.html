@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>INFINITO Racing · Comparador iRacing</title>
+<style>
+*{box-sizing:border-box}body{background:#090f19;color:#f1f6fc;font:16px system-ui;margin:0;font-variant-numeric:tabular-nums}main{max-width:1280px;margin:auto;padding:2vw}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(24px,4vw,48px);letter-spacing:-.04em;margin:10px 0}h2{font-size:20px;margin:12px 0}strong{color:#52eacb;letter-spacing:2px;font-size:14px}small,p,summary{color:#adc0d6;line-height:1.55}section,details{margin:15px 0;background:#111c2c;border:1px solid #25364c;padding:16px;border-radius:16px}button,select,input{font:inherit;background:#203049;color:white;border:1px solid #3c516b;padding:9px 13px;border-radius:8px;cursor:pointer;max-width:100%;accent-color:#52eacb}
+button:hover,select:hover{border-color:#52eacb}button:disabled{opacity:.5}#play,#open{background:#52eacb;color:#08201e;font-weight:bold}#drop{border:2px dashed #47627b;padding:8vh 12px;text-align:center;background:radial-gradient(ellipse at top,#193648,#101927)}#drop.over{border-color:#52eacb}#a{color:#52eacb}#b{color:#ffb458}label{min-width:0}canvas{width:100%;display:block;touch-action:pan-y}#scene{border-radius:12px;margin:14px 0}#seek{width:100%;padding:0}summary{cursor:pointer}#report{white-space:pre-line;font-size:14px}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:9px;text-align:right;border-bottom:1px solid #2a3848}th{color:#abc0d5;font-size:14px}#zone{color:#52eacb}#reset{font-size:14px}
+@media(max-width:700px){section,details{padding:9px}button,select,body{font-size:14px}.row{gap:7px}main{padding:12px}#scene{margin:10px 0}}
+</style>
+<main>
+<header><strong>∞ &nbsp; INFINITO RACING</strong><small>iRacing &nbsp; / &nbsp; Análisis local</small></header>
+<section id="drop"><h1>Compara tus vueltas</h1><p>Arrastra aquí tus archivos .ibt de iRacing<br>o selecciónalos desde la carpeta de telemetría.</p>
+<button id="open">Elegir archivos .ibt</button><input id="files" type="file" multiple accept=".ibt" hidden>
+<p>Todo se procesa en tu navegador. No se envían archivos a Internet.</p></section>
+<div class="row"><p role="status" id="status"></p><button id="reset" hidden>Otra sesión</button></div>
+<details id="issues" hidden><summary>Detalles de la importación</summary><div id="report"></div></details>
+<article id="app" hidden>
+<div class="row"><h1 id="track"></h1><select id="group" aria-label="Circuito y coche"></select></div>
+<section>
+<div class="row"><label>Referencia <select id="a"></select></label><label>Comparar <select id="b"></select></label><button id="swap">Intercambiar</button></div>
+<p id="info"></p>
+<canvas id="scene" width="1440" height="800" aria-label="Dos coches sincronizados desde meta y vista ampliada"></canvas>
+<input type="range" min="0" step=".01" value="0" id="seek" aria-label="Tiempo de vuelta">
+<div class="row"><button id="play">Reproducir</button><button id="restart">Inicio</button>
+<select id="rate" aria-label="Velocidad"><option value=".25">× 0,25</option><option value=".5">× 0,5</option><option value="1" selected>× 1</option><option value="2">× 2</option></select>
+<button id="slow">Tramo a cámara lenta</button><button id="trace">Ver trazadas</button><button id="record">Grabar vídeo</button></div>
+<p id="zone"></p>
+<div class="row"><label>Desde <input id="from" type="number" min="0" style="width:7em"> m</label>
+<label>Hasta <input id="to" type="number" min="1" style="width:7em"> m</label>
+<button id="apply">Analizar tramo</button><button id="auto">Buscar mayor diferencia</button></div>
+<p id="split"></p><small>Los coches salen juntos desde meta. El margen se mide en el último punto alcanzado por ambos. Toca el mapa para saltar a una posición de la referencia. Coches ampliados y bordes orientativos.</small>
+</section>
+<section><div class="row"><h2>Telemetría por distancia</h2><button id="png">Guardar imagen</button></div><small>Selecciona un punto para comparar ambas vueltas en el mismo metro. La diferencia positiva indica ventaja de la referencia.</small>
+<canvas id="charts" width="1280" height="920"></canvas></section>
+<section><h2>Vueltas completas</h2><div style="overflow:auto"><table><thead><tr><th>Vuelta</th><th>Tiempo</th><th>Variante</th><th>Incidencias</th><th>km/h máx.</th><th>Freno máx.</th><th>Archivo</th></tr></thead><tbody id="list"></tbody></table></div></section>
+</article></main>
+<script id="parser" type="text/plain">
+function parseIBT(buffer,name){
+ const v=new DataView(buffer),size=v.byteLength,read=p=>v.getInt32(p,true)
+ const check=(ok,msg)=>{if(!ok)throw Error(msg)}
+ check(size>=144&&[1,2].includes(read(0)),'Cabecera .ibt inválida')
+ const count=read(24),vars=read(28),stride=read(36),start=read(52),hz=read(8)
+ check(count>0&&count<=4096&&vars>=0&&vars+144*count<=size&&stride>0&&start>=0&&start<size&&hz>0,'Estructura incorrecta')
+ const n=Math.min(read(140),Math.floor((size-start)/stride))
+ check(n>0&&n<=5000000,'Grabación vacía o demasiado larga')
+ const decode=(p,len)=>new TextDecoder('windows-1252').decode(new Uint8Array(buffer,p,len)).split('\0')[0]
+ const meta=decode(read(20),read(16)),fields=new Map()
+ const tag=(key,s=meta)=>s.match(new RegExp('^\\s*'+key+': *"?([^"\\r\\n]+)','m'))?.[1]?.trim()||''
+ for(let i=0;i<count;i++){
+  const p=vars+144*i,t=read(p),o=read(p+4),key=decode(p+16,32)
+  const method=['getInt8','getUint8','getInt32','getUint32','getFloat32','getFloat64'][t]
+  if(method&&o>=0&&o+[1,1,4,4,4,8][t]<=stride)fields.set(key,i=>v[method](start+i*stride+o,true))
+ }
+ function channel(keys,def){
+  for(const key of keys.split(' '))if(fields.has(key))return fields.get(key)
+  if(def!==undefined)return ()=>def
+  throw Error('Falta el canal '+keys)
+ }
+ const pct=channel('LapDistPct'),time=channel('SessionTime'),lap=channel('Lap'),last=channel('LapLastLapTime',0)
+ const lat=channel('Lat'),lon=channel('Lon'),speed=channel('Speed'),yaw=channel('YawNorth',NaN)
+ const gas=channel('ThrottleRaw Throttle',NaN),brake=channel('BrakeRaw Brake',NaN),hand=channel('HandbrakeRaw',NaN),wheel=channel('SteeringWheelAngle',NaN)
+ const pit=channel('PlayerCarInPitStall',0),joker=channel('SessionOnJokerLap',0),inc=channel('PlayerCarMyIncidentCount',NaN)
+ const length=parseFloat(tag('TrackLength'))*1000
+ check(length>10&&length<200000,'Longitud de circuito desconocida')
+ const track=tag('TrackName')||tag('TrackDisplayName')||'Circuito desconocido'
+ const car=tag('CarScreenName',meta.split(new RegExp('[- ] CarIdx: '+Number(tag('DriverCarIdx'))+'\\s*\\r?\\n')).at(-1))||tag('CarScreenName')||'Coche'
+ const group=[track,car,length.toFixed(1)+' m'].join(' · ')
+ const laps=[],cuts=[]
+ for(let i=1;i<n;i++)if(pct(i-1)>.9&&pct(i-1)<=1&&pct(i)>=0&&pct(i)<.1)cuts.push(i)
+ const cross=i=>time(i)-(time(i)-time(i-1))*pct(i)/(1+pct(i)-pct(i-1))
+ for(let m=1;m<cuts.length;m++){
+  const a=cuts[m-1],b=cuts[m],t0=cross(a),elapsed=cross(b)-t0
+  if(elapsed<5||b-a<10)continue
+  let duration=elapsed,official=false
+  for(let i=b;i<Math.min(n,b+hz*3);i++)if(Math.abs(last(i)-elapsed)<.04){duration=last(i);official=true}
+  const rows=[];let variant=false,broken=false
+  for(let i=a;i<b;i++){
+   const row=[(time(i)-t0)*duration/elapsed,pct(i)*length,lat(i),lon(i),yaw(i),speed(i)*3.6,gas(i)*100,brake(i)*100,wheel(i)*180/Math.PI,hand(i)*100]
+   if(pit(i)||!Number.isFinite(row[0]+row[1]+row[2]+row[3]+row[5])||time(i)<=time(i-1)||time(i)-time(i-1)>.5||pct(i)<0||pct(i)>1){broken=true;break}
+   variant ||= !!joker(i)
+   rows.push(row)
+  }
+  if(broken)continue
+  const no=lap(Math.min(a+5,b-1)),id=[group,tag('SubSessionID'),read(112),t0.toFixed(3),no].join('/')
+  laps.push({id,no,track,car,group,length,name,duration,official,variant,rows,incident:inc(b-1)-inc(a)})
+ }
+ return laps
+}
+</script>
+<script>
+'use strict'
+const $=id=>document.getElementById(id),fmt=(x,n=3)=>Number.isFinite(x)?x.toFixed(n).replace('.',','):'—'
+const colors=['#52eacb','#ffb458'],white='#edf5ff',gray='#aec2db',dark='#0b1523'
+const workerCode=$('parser').textContent+`
+onmessage=async({data:f})=>{
+ try{postMessage({laps:parseIBT(await f.arrayBuffer(),f.name)})}
+ catch(e){postMessage({error:e.message})}
+}`
+let all=[],pool=[],pair=[],cursor=0,limit=0,playing=false,previous=0,zone,view,trace=false,busy=false,rec
+function readFile(file){
+ return new Promise(resolve=>{
+  const url=URL.createObjectURL(new Blob([workerCode],{type:'text/javascript'}))
+  const worker=new Worker(url)
+  function done(result){worker.terminate();URL.revokeObjectURL(url);resolve(result)}
+  worker.onmessage=e=>done(e.data)
+  worker.onerror=()=>done({error:'Error de lectura'})
+  worker.postMessage(file)
+ })
+}
+async function loadFiles(files){
+ if(!files.length||busy||rec)return
+ busy=true;playing=false;all=[];$('app').hidden=true
+ const seen=new Set(),messages=[]
+ try{
+  for(const file of files){
+   $('status').textContent='Leyendo '+file.name+'…'
+   if(!/\.ibt$/i.test(file.name)){messages.push(file.name+' · Formato no admitido');continue}
+   const {laps,error}=await readFile(file)
+   if(!laps?.length){messages.push(file.name+' · '+(error||'Sin vueltas completas entre dos cruces de meta'));continue}
+   for(const l of laps){
+    if(seen.has(l.id)){messages.push(file.name+' · V'+l.no+' duplicada');continue}
+    seen.add(l.id);all.push(l)
+   }
+  }
+  $('status').textContent=files.length+' archivos · '+all.length+' vueltas completas'
+  $('report').textContent=messages.join('\n');$('issues').hidden=!messages.length
+  if(all.length){
+   $('drop').hidden=true;$('reset').hidden=false;$('app').hidden=false
+   $('group').replaceChildren(...Array.from(new Set(all.map(l=>l.group)),g=>new Option(g,g)))
+   chooseGroup()
+  }else $('status').textContent+=' · Selecciona grabaciones que incluyan al menos dos cruces de meta.'
+ }catch(e){$('status').textContent=e.message}
+ finally{busy=false;$('files').value=''}
+}
+$('open').onclick=()=>$('files').click()
+$('reset').onclick=()=>location.reload()
+$('files').onchange=e=>loadFiles([...e.target.files])
+window.ondragover=e=>{e.preventDefault();$('drop').classList.add('over')}
+window.ondragleave=()=>$('drop').classList.remove('over')
+window.ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');loadFiles([...e.dataTransfer.files])}
+function chooseGroup(){
+ pool=all.filter(l=>l.group===$('group').value).sort((a,b)=>a.no-b.no)
+ $('track').textContent=pool[0].track
+ const ranked=pool.slice().sort((a,b)=>Number(a.variant)-Number(b.variant)||Number(a.incident>0)-Number(b.incident>0)||a.duration-b.duration)
+ for(const id of ['a','b'])$(id).replaceChildren(...pool.map((l,i)=>new Option(label(l),i)))
+ $('a').value=pool.indexOf(ranked[0])
+ $('b').value=pool.indexOf(ranked.find(l=>l!==ranked[0]&&l.variant===ranked[0].variant)||ranked[0])
+ $('list').replaceChildren()
+ for(const l of pool){
+  const tr=document.createElement('tr')
+  const peak=k=>l.rows.reduce((a,r)=>Math.max(a,r[k]),0)
+  for(const s of ['V'+l.no,(l.official?'':'≈ ')+fmt(l.duration),l.variant?'Joker':'Normal',fmt(l.incident,0),fmt(peak(5),1),fmt(peak(7),1)+' %',l.name]){
+   const td=document.createElement('td');td.textContent=s;tr.append(td)
+  }
+  $('list').append(tr)
+ }
+ selectPair()
+}
+function label(l){return 'V'+l.no+' · '+(l.official?'':'≈ ')+fmt(l.duration)+' s'+(l.variant?' · Joker':'')+(l.incident>0?' · +'+l.incident+'x':'')}
+function sample(rows,key,x){
+ let lo=0,hi=rows.length-1
+ while(hi-lo>1){let mid=(lo+hi)>>1;if(rows[mid][key]<=x)lo=mid;else hi=mid}
+ const a=rows[lo],b=rows[hi],f=Math.min(1,Math.max(0,(x-a[key])/(b[key]-a[key]||1)))
+ return a.map((v,i)=>{const d=b[i]-v;return v+f*(i===4?Math.atan2(Math.sin(d),Math.cos(d)):d)})
+}
+function prepare(l,origin){
+ const rows=l.rows.map(r=>[r[0],r[1],(r[3]-origin[3])*111320*Math.cos(origin[2]*Math.PI/180),(r[2]-origin[2])*110980,...r.slice(4)])
+ const distance=rows.filter((r,i)=>!i||r[1]>rows[i-1][1])
+ const monotone=[];for(const r of distance)if(!monotone.length||r[1]>monotone.at(-1)[1])monotone.push(r)
+ const at=s=>s<=0?0:s>=l.length?l.duration:sample(monotone,1,s)[0]
+ return {...l,rows,at,point:s=>sample(monotone,1,s)}
+}
+function gap(s){return pair[1].at(s)-pair[0].at(s)}
+function findZone(length){
+ const size=Math.max(1,Math.min(180,Math.round(length/4)))
+ let best={loss:-1}
+ for(let i=0;i+size<=length;i+=2){
+  const diff=gap(i+size)-gap(i)
+  if(Math.abs(diff)>best.loss)best={start:i,end:i+size,loss:Math.abs(diff),diff}
+ }
+ return best
+}
+function selectPair(){
+ playing=false;cursor=0;trace=false
+ const picks=['a','b'].map(id=>pool[Number($(id).value)])
+ pair=picks.map(l=>prepare(l,picks[0].rows[0]))
+ const [a,b]=pair
+ limit=Math.max(a.duration,b.duration);$('seek').max=limit
+ zone=findZone(a.length)
+ const same=a.id===b.id,mixed=a.variant!==b.variant
+ $('info').textContent=(same?'Una sola vuelta seleccionada. ':mixed?'Recorridos distintos. La comparación por distancia puede ser engañosa. ':'')+a.car+' · '+fmt(a.length,0)+' m · '+a.name+(a.name===b.name?'':' / '+b.name)
+ $('zone').textContent=same||mixed?'':('Detección automática en un tramo de '+(zone.end-zone.start)+' m · V'+(zone.diff>=0?b.no:a.no)+' pierde '+fmt(zone.loss,2)+' s entre los metros '+zone.start+' y '+zone.end+'.')
+ $('slow').disabled=same||mixed
+ const good=pair.every(l=>l.rows.some(r=>r[2]!==l.rows[0][2]||r[3]!==l.rows[0][3]))
+ view=good?project(pair.flatMap(l=>l.rows),[20,78,746,690]):null
+ if(!good)$('info').textContent+=' · Sin coordenadas de pista.'
+ setZone(zone)
+}
+function setZone(z){
+ zone=z
+ const parts=pair.map(l=>l.at(z.end)-l.at(z.start))
+ $('from').value=z.start;$('to').value=z.end
+ $('split').textContent=parts.map((v,i)=>'V'+pair[i].no+' · '+fmt(v)+' s').join('    /    ')+
+  '   ·   Diferencia '+fmt(Math.abs(parts[1]-parts[0]))+' s'
+ buildCharts();render()
+}
+$('apply').onclick=()=>{
+ const start=$('from').valueAsNumber,end=$('to').valueAsNumber
+ if(!(start>=0&&end>start&&end<=pair[0].length)){alert('Selecciona un tramo dentro del circuito.');return}
+ setZone({start,end});trace=true;jumpDistance(start)
+}
+$('auto').onclick=()=>{setZone(findZone(pair[0].length));trace=true;jumpDistance(zone.start)}
+$('group').onchange=chooseGroup
+$('a').onchange=$('b').onchange=selectPair
+$('swap').onclick=()=>{const a=$('a'),b=$('b');[a.value,b.value]=[b.value,a.value];selectPair()}
+function project(rows,[x,y,w,h]){
+ let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity
+ for(const r of rows){x0=Math.min(x0,r[2]);x1=Math.max(x1,r[2]);y0=Math.min(y0,r[3]);y1=Math.max(y1,r[3])}
+ const scale=Math.min((w-48)/Math.max(x1-x0,1),(h-48)/Math.max(y1-y0,1))
+ return r=>[x+w/2+(r[2]-(x0+x1)/2)*scale,y+h/2+(r[3]-(y0+y1)/2)*scale]
+}
+function text(c,s,x,y,n=20,col=white,align='left'){
+ c.font='600 '+n+'px system-ui, sans-serif';c.textAlign=align;c.fillStyle=col;c.fillText(s,x,y)
+}
+function path(c,points,color,width=2){
+ c.strokeStyle=color;c.lineWidth=width;c.beginPath()
+ for(const [x,y] of points)c.lineTo(x,y)
+ c.stroke()
+}
+function rect(c,x,y,w,h,col){c.fillStyle=col;c.fillRect(x,y,w,h)}
+function map(c,projector,points,box,zoom){
+ const [x,y,w,h]=box
+ c.save();c.beginPath();c.rect(x,y,w,h);c.clip();rect(c,x,y,w,h,dark)
+ for(let i=0;i<w;i+=55)rect(c,x+i,y,1,h,'#142234')
+ for(let i=0;i<h;i+=55)rect(c,x,y+i,w,1,'#142234')
+ const lines=pair.map(l=>l.rows.map(projector))
+ for(const line of lines)path(c,line,'#24364d',zoom?42:16)
+ lines.forEach((line,i)=>{
+  if(i)c.setLineDash([9,6])
+  path(c,line,colors[i],zoom?4:3);c.setLineDash([])
+ })
+ if(!zoom){
+  const [a,b]=lines[0][0]
+  text(c,'META',Math.min(x+w-70,a+10),Math.max(y+26,b-14),17)
+ }
+ points.forEach((r,i)=>{
+  const [cx,cy]=projector(r)
+  c.save();c.translate(cx,cy);c.rotate(r[4]||0)
+  const k=zoom?1.15:.82;c.scale(k,k)
+  rect(c,-11,-19,22,38,'#030913');rect(c,-9,-17,18,34,colors[i])
+  rect(c,-7,-9,14,7,dark);rect(c,-7,8,14,5,dark)
+  rect(c,-7,-16,5,3,white);rect(c,2,-16,5,3,white)
+  c.restore()
+  if(zoom){
+   const side=Math.abs(cx-x-w/2)<25?(i?1:-1):(cx<x+w/2?-1:1)
+   const lx=Math.max(x+45,Math.min(x+w-45,cx+side*64)),ly=Math.max(y+20,Math.min(y+h-22,cy))
+   rect(c,lx-36,ly-16,72,32,colors[i]);text(c,'V'+pair[i].no,lx,ly+7,19,dark,'center')
+  }
+ })
+ c.restore()
+}
+const chartBase=document.createElement('canvas')
+chartBase.width=1280;chartBase.height=920
+const metrics=['Velocidad · km/h','Gas · %','Freno · %','Volante · °','Freno de mano · %','Diferencia · s']
+function buildCharts(){
+ const c=chartBase.getContext('2d'),len=pair[0].length
+ rect(c,0,0,1280,920,dark)
+ const series=pair.map(l=>Array.from({length:1101},(_,i)=>l.point(i*len/1100)))
+ metrics.forEach((name,j)=>{
+  let data=series.map(rows=>rows.map(r=>r[5+j]))
+  if(j===5)data=[data[0].map((_,i)=>gap(i*len/1100))]
+  const flat=data.flat().filter(Number.isFinite)
+  const low=Math.min(0,...flat),high=[1,2,4].includes(j)?100:Math.max(.01,...flat)
+  const y=43+144*j
+  text(c,name,16,y-10,23)
+  if(!flat.length){text(c,'Canal no disponible',480,y+50,20,gray);return}
+  rect(c,98+zone.start/len*1100,y,(zone.end-zone.start)/len*1100,96,'#20324a')
+  for(const v of new Set([low,high])){
+   const pos=y+96*(high-v)/(high-low)
+   path(c,[[98,pos],[1198,pos]],'#344961',1)
+   text(c,fmt(v,j===5?2:0),84,pos+5,16,gray,'right')
+  }
+  data.forEach((arr,i)=>{
+   if(arr.every(Number.isFinite))path(c,arr.map((v,k)=>[98+k,y+96*(high-v)/(high-low)]),j===5?white:colors[i],2.5)
+  })
+ })
+ for(let i=0;i<=5;i++)text(c,fmt(len*i/5,0)+' m',98+220*i,902,19,gray,'center')
+}
+function render(){
+ const c=$('scene').getContext('2d'),[a,b]=pair
+ const pts=pair.map(l=>sample(l.rows,0,cursor)),s=Math.min(...pts.map((r,i)=>cursor>=pair[i].duration?a.length:r[1]))
+ const g=gap(s),len=a.length
+ rect(c,0,0,1440,800,dark)
+ text(c,a.track,28,47,30)
+ text(c,fmt(cursor)+' s',747,47,28,white,'right')
+ text(c,trace?'Trazadas ampliadas':'Mismo instante desde meta',800,47,25)
+ text(c,'× '+fmt(Number($('rate').value),2),1406,47,23,gray,'right')
+ if(view){
+  map(c,view,pts,[20,78,746,690],false)
+  const box=[788,78,630,360]
+  const points=trace?pair.flatMap(l=>l.rows.filter(r=>r[1]>=zone.start&&r[1]<=zone.end)):pts
+  const mx=(pts[0][2]+pts[1][2])/2,my=(pts[0][3]+pts[1][3])/2
+  const k=Math.min(6,510/(Math.abs(pts[0][2]-pts[1][2])||1),268/(Math.abs(pts[0][3]-pts[1][3])||1))
+  map(c,trace&&points.length?project(points,box):r=>[1103+k*(r[2]-mx),258+k*(r[3]-my)],trace?[]:pts,box,true)
+ }else text(c,'Sin mapa GPS',245,390,34)
+ pts.forEach((r,i)=>{
+  const x=788+i*322,col=colors[i],done=cursor>=pair[i].duration
+  rect(c,x,452,308,194,'#17263a')
+  text(c,'V'+pair[i].no,x+16,486,26,col)
+  text(c,done?fmt(pair[i].duration)+' s':fmt(r[1],0)+' m',x+288,486,22,white,'right')
+  text(c,done?'META':fmt(r[5],0)+' km/h',x+16,535,36,col)
+  ;['Gas','Freno'].forEach((n,j)=>{
+   const y=581+j*39,v=r[j+6];text(c,n,x+16,y,20,gray)
+   rect(c,x+84,y-13,130,10,'#35465b')
+   if(!done&&Number.isFinite(v)){rect(c,x+84,y-13,1.3*v,10,col);text(c,fmt(v,0)+'%',x+291,y,19,white,'right')}
+  })
+ })
+ text(c,'Ventaja V'+(g>=0?a.no:b.no)+' en el metro '+fmt(s,0),797,704,23)
+ text(c,fmt(Math.abs(g))+' s',1408,705,32,g>=0?colors[0]:colors[1],'right')
+ rect(c,798,739,605,8,'#2c405b');rect(c,798,739,605*s/len,8,white)
+ $('seek').value=cursor;$('play').textContent=playing?'Pausa':'Reproducir'
+ $('trace').textContent=trace?'Seguir coches':'Ver trazadas'
+ const t=$('charts').getContext('2d');t.drawImage(chartBase,0,0)
+ const r=pair.map(l=>l.point(s))
+ const px=98+s/len*1100
+ path(t,[[px,40],[px,860]],white,2)
+ metrics.forEach((_,j)=>{
+  if(j===5)text(t,fmt(g)+' s',1198,33+144*j,23,white,'right')
+  else r.forEach((row,i)=>text(t,'V'+pair[i].no+'   '+fmt(row[j+5],0),950+i*248,33+144*j,22,colors[i],'right'))
+ })
+}
+function tick(now){
+ if(playing){
+  cursor=Math.min(limit,cursor+(now-previous)/1000*Number($('rate').value))
+  if(cursor>=limit){playing=false;if(rec?.state==='recording')rec.stop()}
+  render()
+ }
+ previous=now;requestAnimationFrame(tick)
+}
+requestAnimationFrame(tick)
+function jump(t,run=false){
+ cursor=Math.max(0,Math.min(limit,t));playing=run;previous=performance.now();render()
+}
+$('play').onclick=()=>jump(cursor>=limit?0:cursor,!playing)
+$('restart').onclick=()=>jump(0)
+$('seek').oninput=e=>jump(Number(e.target.value))
+$('rate').onchange=render
+$('trace').onclick=()=>{trace=!trace;render()}
+$('slow').onclick=()=>{
+ $('rate').value='.5';trace=false
+ jump(Math.min(...pair.map(l=>l.at(zone.start)))-1,true)
+}
+function jumpDistance(s){jump(Math.max(...pair.map(l=>l.at(Math.max(0,Math.min(l.length,s))))))}
+$('charts').onclick=e=>{if(!rec)jumpDistance((e.offsetX*1280/e.currentTarget.clientWidth-98)/1100*pair[0].length)}
+$('scene').onclick=e=>{
+ if(!view||rec)return
+ const x=e.offsetX*1440/e.currentTarget.clientWidth,y=e.offsetY*800/e.currentTarget.clientHeight
+ if(x>770)return
+ let best=Infinity,d=0
+ for(const r of pair[0].rows){
+  const [a,b]=view(r),err=(x-a)**2+(y-b)**2
+  if(err<best){best=err;d=r[1]}
+ }
+ jumpDistance(d)
+}
+function save(blob,name){
+ const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;link.click()
+ setTimeout(()=>URL.revokeObjectURL(link.href),60000)
+}
+$('png').onclick=()=>{
+ const image=document.createElement('canvas');image.width=1440;image.height=1835
+ const c=image.getContext('2d');c.drawImage($('scene'),0,0);c.drawImage($('charts'),0,800,1440,1035)
+ image.toBlob(b=>save(b,'trazadas.png'))
+}
+$('record').onclick=()=>{
+ if(rec){if(rec.state==='recording')rec.stop();return}
+ if(!window.MediaRecorder||!$('scene').captureStream){alert('Este navegador no permite grabar el lienzo.');return}
+ const chunks=[],stream=$('scene').captureStream(30)
+ const type=['video/mp4','video/webm;codecs=vp9','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))
+ const controls=[...document.querySelectorAll('button:not(:disabled),select,input')].filter(el=>el!==$('record'))
+ function release(){
+  stream.getTracks().forEach(t=>t.stop());controls.forEach(e=>e.disabled=false)
+  rec=null;$('record').textContent='Grabar vídeo';playing=false;render()
+ }
+ try{
+  rec=new MediaRecorder(stream,type?{mimeType:type}:{})
+  rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
+  rec.onstop=()=>{
+   const mime=rec.mimeType
+   if(chunks.length)save(new Blob(chunks,{type:mime}),'duelo.'+(mime.includes('mp4')?'mp4':'webm'))
+   release()
+  }
+  controls.forEach(e=>e.disabled=true);$('record').textContent='Finalizar vídeo'
+  trace=false;jump(0,true);rec.start()
+ }catch(e){release();alert(e.message)}
+}
+</script>
+</html>
